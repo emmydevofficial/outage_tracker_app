@@ -20,7 +20,11 @@ page_header("Region Load Analysis", "33kV Feeder Network · Region Rollup")
 # Date range picker
 today = date.today()
 start_default = today - timedelta(days=7)
-start_date, end_date = st.date_input("Select date range", value=[start_default, today])
+date_range = st.date_input("Select date range", value=[start_default, today])
+if not isinstance(date_range, (list, tuple)) or len(date_range) != 2:
+    st.info("Pick a start and end date.")
+    st.stop()
+start_date, end_date = date_range
 
 if start_date > end_date:
     st.error("Start date must be before end date")

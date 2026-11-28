@@ -63,7 +63,7 @@ with st.form("form_delete_by_date", border=True):
     with col_date:
         today = date.today()
         start_default = today - timedelta(days=30)        
-        start_date, end_date = st.date_input(
+        del_date_range = st.date_input(
             "Date off (date_off)",
             value=[start_default, today],
             min_value=date(2000, 1, 1),
@@ -96,11 +96,14 @@ with st.form("form_delete_by_date", border=True):
 
 if submitted_delete:
     # --- validation ---
-    if not del_username or not del_password:
+    if not isinstance(del_date_range, (list, tuple)) or len(del_date_range) != 2:
+        st.error("Pick a start and end date off.")
+    elif not del_username or not del_password:
         st.error("Username and password are required.")
     elif not verify_user_password(del_username, del_password):
         st.error("❌ Invalid credentials. Operation aborted.")
     else:
+        start_date, end_date = del_date_range
         start_date_str = start_date.strftime("%Y-%m-%d")
         end_date_str = end_date.strftime("%Y-%m-%d")
         try:

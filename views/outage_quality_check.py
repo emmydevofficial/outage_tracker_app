@@ -93,8 +93,12 @@ if upload is not None:
     impossible_dates, open_ended = Q.check_dates(df)
     duplicates = Q.check_duplicates(df)
     region_mismatch = Q.check_region_mismatch(df)
+    with st.spinner("Checking TCN-attributed outages for frequency-control/GenCo misattribution..."):
+        frequency_control_issues = Q.check_frequency_control_misattribution(
+            df, use_ai=use_ai, ai_provider=ai_provider, ai_api_key=ai_api_key, ai_model=ai_model)
 
-    total_issues = sum(len(x) for x in (feeder_issues, party_disco_issues, impossible_dates, duplicates, region_mismatch))
+    total_issues = sum(len(x) for x in (feeder_issues, party_disco_issues, impossible_dates, duplicates,
+                                        region_mismatch, frequency_control_issues))
     if total_issues == 0 and open_ended.empty:
         st.success("No issues found.")
     elif total_issues == 0:
@@ -132,6 +136,19 @@ if upload is not None:
         else:
             st.dataframe(one_indexed(region_mismatch), use_container_width=True)
 
+    with st.expander(f"Possible TCN/GenCo misattribution ({len(frequency_control_issues)})",
+                     expanded=not frequency_control_issues.empty):
+        st.caption(
+            "Outages attributed to TCN whose own remark describes a frequency-control or generation-side "
+            "reason (not enough load to absorb generation, a GenCo-requested load rejection, etc.) -- that "
+            "kind of event is the GenCo's responsibility, not TCN's, but often still gets recorded against "
+            "TCN. Flagged for review only -- nothing here is changed automatically."
+        )
+        if frequency_control_issues.empty:
+            st.write("No TCN-attributed outages found with frequency-control/generation-side language in the remarks.")
+        else:
+            st.dataframe(one_indexed(frequency_control_issues), use_container_width=True)
+
     with st.expander(f"Open-ended outages, no restoration logged ({len(open_ended)})", expanded=False):
         st.caption("Not necessarily wrong -- a real outage may still be ongoing. Listed for awareness only.")
         if open_ended.empty:
@@ -142,7 +159,8 @@ if upload is not None:
     all_flagged = []
     for name, d in [("feeder", feeder_issues), ("party_disco", party_disco_issues),
                     ("impossible_dates", impossible_dates), ("duplicates", duplicates),
-                    ("region_mismatch", region_mismatch), ("open_ended", open_ended)]:
+                    ("region_mismatch", region_mismatch), ("frequency_control_misattribution", frequency_control_issues),
+                    ("open_ended", open_ended)]:
         if not d.empty:
             d2 = d.copy()
             d2.insert(0, "check", name)

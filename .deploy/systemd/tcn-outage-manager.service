@@ -1,0 +1,15 @@
+[Unit]
+Description=TCN Outage Manager Streamlit App (330kV/132kV, port 8502)
+After=network.target
+
+[Service]
+Type=simple
+User=deploy
+WorkingDirectory=/home/deploy/outage_tracker/TCN-Outage-Manager-main
+ExecStart=/home/deploy/outage_tracker/venv/bin/streamlit run /home/deploy/outage_tracker/TCN-Outage-Manager-main/app.py --server.port 8502 --server.address 0.0.0.0
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

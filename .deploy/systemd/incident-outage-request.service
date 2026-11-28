@@ -1,0 +1,15 @@
+[Unit]
+Description=Incident & Outage Request App (Streamlit, port 8503)
+After=network.target
+
+[Service]
+Type=simple
+User=deploy
+WorkingDirectory=/home/deploy/outage_tracker/Incident-Outage-Request-main
+ExecStart=/home/deploy/outage_tracker/venv/bin/streamlit run /home/deploy/outage_tracker/Incident-Outage-Request-main/app.py --server.port 8503 --server.address 0.0.0.0
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

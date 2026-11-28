@@ -29,11 +29,15 @@ col1, col2 = st.columns(2)
 with col1:
     today = date.today()
     start_default = today - timedelta(days=30)
-    start_date, end_date = st.date_input(
+    date_range = st.date_input(
         "Select date range",
         value=[start_default, today],
         key="report_dates"
     )
+    if not isinstance(date_range, (list, tuple)) or len(date_range) != 2:
+        st.info("Pick a start and end date.")
+        st.stop()
+    start_date, end_date = date_range
 
 # ===========================
 # LOAD DATA

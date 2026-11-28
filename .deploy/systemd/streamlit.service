@@ -1,0 +1,20 @@
+[Unit]
+Description=Streamlit App (Outage Tracker, port 8501)
+After=network.target
+
+[Service]
+Type=simple
+User=deploy
+WorkingDirectory=/home/deploy/outage_tracker
+ExecStart=/home/deploy/outage_tracker/venv/bin/streamlit run /home/deploy/outage_tracker/app.py --server.port 8501 --server.address 0.0.0.0
+Restart=always
+RestartSec=5
+# Default systemd crash-loop limiter is 5 restarts in 10s, after which the
+# unit goes to "failed" and STOPS restarting until someone runs
+# `systemctl reset-failed`. That silent give-up is almost certainly behind
+# "the 1st will just go off" -- this makes the retry budget effectively
+# unlimited instead.
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target

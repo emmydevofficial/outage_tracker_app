@@ -16,7 +16,11 @@ page_header("Feeder Load Analysis", "33kV Feeder Network · Feeder Drilldown")
 
 today = date.today()
 start_default = today - timedelta(days=7)
-start_date, end_date = st.date_input("Select date range", value=[start_default, today], key="feeder_dates")
+date_range = st.date_input("Select date range", value=[start_default, today], key="feeder_dates")
+if not isinstance(date_range, (list, tuple)) or len(date_range) != 2:
+    st.info("Pick a start and end date.")
+    st.stop()
+start_date, end_date = date_range
 
 feeder_df = read_feeder_load(str(start_date), str(end_date))
 feeder_df = filter_to_user_region(feeder_df)

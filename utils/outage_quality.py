@@ -215,6 +215,68 @@ def check_feeders(df: pd.DataFrame, use_ai: bool = False, ai_provider: str | Non
     return pd.DataFrame(results)
 
 
+FREQUENCY_CONTROL_KEYWORDS = [
+    "frequency control", "freq control", "due to frequency", "on frequency",
+    "insufficient load", "not enough load", "no load to absorb", "inadequate load",
+    "load rejection", "excess generation", "generation surplus", "surplus generation",
+]
+
+
+def _has_frequency_control_keyword(remark: str) -> bool:
+    text_val = str(remark or "").lower()
+    return any(kw in text_val for kw in FREQUENCY_CONTROL_KEYWORDS)
+
+
+def check_frequency_control_misattribution(df: pd.DataFrame, use_ai: bool = False, ai_provider: str | None = None,
+                                            ai_api_key: str | None = None, ai_model: str | None = None) -> pd.DataFrame:
+    """Flags outages attributed to TCN whose own remark describes a
+    frequency-control / generation-side reason (not enough load to absorb
+    available generation, a GenCo-requested load rejection, etc.) --
+    responsibility for that kind of event belongs to the GenCo, not TCN,
+    but it's often recorded against TCN anyway, which distorts cost
+    attribution. Flags for human review only -- never changes
+    party_responsible itself.
+
+    Two tiers, same discipline as check_feeders(): an explicit keyword
+    list first (free, instant, and the reason is always visible), then --
+    only for the TCN-attributed rows the keywords didn't already catch,
+    and only if use_ai is on -- one batched AI call (not one call per
+    row) for phrasing the keyword list misses.
+    """
+    if "party_responsible" not in df.columns or "remarks" not in df.columns:
+        return pd.DataFrame()
+
+    is_tcn = df["party_responsible"].map(_norm_party_disco) == "TCN"
+    has_remark = df["remarks"].astype(str).str.strip() != ""
+    tcn_df = df[is_tcn & has_remark]
+
+    keyword_mask = tcn_df["remarks"].map(_has_frequency_control_keyword)
+    keyword_hits = tcn_df[keyword_mask]
+
+    cols = [c for c in ("region", "station", "feeder_33kv", "party_responsible", "remarks") if c in df.columns]
+    rows = []
+    for idx, row in keyword_hits.iterrows():
+        matched = next(kw for kw in FREQUENCY_CONTROL_KEYWORDS if kw in str(row["remarks"]).lower())
+        rows.append(dict(row=idx + 2, **{c: row[c] for c in cols},
+                         issue=f"Remark mentions '{matched}' but party_responsible is TCN -- likely belongs to the GenCo",
+                         source="keyword match"))
+
+    remaining = tcn_df[~keyword_mask]
+    if use_ai and ai_api_key and not remaining.empty:
+        from utils.outage_quality_ai import ai_flag_frequency_control_rows
+        candidates = [(idx, str(row["remarks"])) for idx, row in remaining.iterrows()]
+        flagged = ai_flag_frequency_control_rows(candidates, ai_provider, ai_api_key, ai_model)
+        for idx, reason in flagged:
+            if idx not in df.index:
+                continue
+            row = df.loc[idx]
+            rows.append(dict(row=idx + 2, **{c: row[c] for c in cols if c in row.index},
+                             issue=f"{reason} -- party_responsible is TCN but this looks like a GenCo/frequency-control event",
+                             source="AI review"))
+
+    return pd.DataFrame(rows)
+
+
 def check_region_mismatch(df: pd.DataFrame) -> pd.DataFrame:
     """The row's own region doesn't match the region tcn_sla_compliance
     has on record for that station -- a region typed into the wrong
