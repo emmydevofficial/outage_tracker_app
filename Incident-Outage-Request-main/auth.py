@@ -21,6 +21,15 @@ from session_cookie import issue_session_cookie, read_session_username, clear_se
 LOAD_OUTAGE_ANALYTICS_URL = os.getenv("LOAD_OUTAGE_ANALYTICS_URL", "http://93.127.137.148:8501")
 TCN_OUTAGE_MANAGER_URL = os.getenv("TCN_OUTAGE_MANAGER_URL", "http://93.127.137.148:8502")
 
+ROLE_LABELS = {
+    "admin": "Admin",
+    "operator": "Operator",
+    "tcn_technical": "TCN Technical Staff",
+    "tcn_operator": "TCN Operator",
+    "tcn_operator_super": "TCN Operator (Super)",
+    "niso_operator": "NISO Operator",
+}
+
 
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
@@ -53,7 +62,18 @@ def login():
 
     Call this at the top of the app. Shows the login form if not already
     authenticated; on success, reruns and lets the rest of the app render.
+
+    One deliberate bypass: a "pg_token" query param (the OF.1 Protection
+    Guarantee magic link) skips the login gate entirely -- the technical
+    staff filling that one form has no account to log into. The fill-form
+    page itself is solely responsible for validating the token (exists,
+    not expired, right status) before showing anything; this function only
+    decides whether to show the login screen, nothing about the token's
+    validity.
     """
+    if "pg_token" in st.query_params:
+        return
+
     if "logged_in" not in st.session_state:
         st.session_state.logged_in = False
         st.session_state.username = None
@@ -77,7 +97,7 @@ def login():
 
     if st.session_state.logged_in:
         region_label = st.session_state.get("region") or "All Regions"
-        role_label = "Admin" if st.session_state.get("role") == "admin" else "Operator"
+        role_label = ROLE_LABELS.get(st.session_state.get("role"), "Operator")
         st.sidebar.caption(f"👤 {st.session_state.get('username', '')} — {role_label} — {region_label}")
         st.sidebar.link_button(
             "📊 Load & Outage Analytics (33kV)", LOAD_OUTAGE_ANALYTICS_URL, use_container_width=True,
@@ -133,6 +153,50 @@ def login():
 
 def is_admin() -> bool:
     return st.session_state.get("role") == "admin"
+
+
+def is_tcn_technical() -> bool:
+    return st.session_state.get("role") == "tcn_technical"
+
+
+def is_tcn_operator() -> bool:
+    return st.session_state.get("role") in ("tcn_operator", "tcn_operator_super")
+
+
+def is_tcn_operator_super() -> bool:
+    return st.session_state.get("role") == "tcn_operator_super"
+
+
+def is_niso_operator() -> bool:
+    return st.session_state.get("role") == "niso_operator"
+
+
+def require_tcn_operator():
+    """Admins can also access TCN operator pages (full oversight), same
+    as everywhere else in this app's family."""
+    if not (is_admin() or is_tcn_operator()):
+        st.error("⛔ Access denied — this page is restricted to TCN Operators.")
+        st.stop()
+
+
+def require_pg_oversight():
+    """All-requests history/oversight page: any TCN operator (regular or
+    super), any NISO operator, or an admin -- not technical staff."""
+    if not (is_admin() or is_tcn_operator() or is_niso_operator()):
+        st.error("⛔ Access denied — this page is restricted to TCN/NISO operators.")
+        st.stop()
+
+
+def pg_sees_all_regions() -> bool:
+    """Admin and the 'super' TCN operator variant see every region's
+    Protection Guarantee data; a regular TCN/NISO operator only their own."""
+    return is_admin() or is_tcn_operator_super()
+
+
+def require_niso_operator():
+    if not (is_admin() or is_niso_operator()):
+        st.error("⛔ Access denied — this page is restricted to NISO Operators.")
+        st.stop()
 
 
 def current_region() -> str | None:

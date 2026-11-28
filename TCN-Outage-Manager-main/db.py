@@ -128,6 +128,12 @@ def delete_user(username: str) -> None:
         conn.execute(text("DELETE FROM users WHERE username = :u"), {"u": username})
 
 
+def count_admins() -> int:
+    engine = get_engine()
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT count(*) FROM users WHERE role = 'admin'")).scalar()
+
+
 # -----------------------------
 # OUTAGES
 # -----------------------------

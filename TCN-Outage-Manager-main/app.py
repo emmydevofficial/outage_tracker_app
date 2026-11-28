@@ -1911,14 +1911,68 @@ def show_users(user):
                 st.success(f"User '{uname}' created.")
                 st.rerun()
 
+    st.subheader("Edit User")
+    if users_df.empty:
+        st.info("No users to edit.")
+    else:
+        edit_username = st.selectbox("Select user", users_df["username"], key="edit_user_select")
+        current = users_df[users_df["username"] == edit_username].iloc[0]
+        region_choices = ["All"] + sorted(load_data()["Region"].dropna().unique().tolist())
+        current_region = current["region"] if pd.notna(current["region"]) else "All"
+
+        with st.form("edit_user_form"):
+            e1, e2 = st.columns(2)
+            edit_name = e1.text_input("Full Name", value=current["name"])
+            edit_role = e2.selectbox("Role", ["operator", "admin"],
+                                      index=["operator", "admin"].index(current["role"]),
+                                      key="edit_role_select")
+            edit_region = st.selectbox(
+                "Region scope (operators)", region_choices,
+                index=region_choices.index(current_region) if current_region in region_choices else 0,
+                key="edit_region_select",
+            )
+            st.markdown("Leave password fields blank to keep the current password.")
+            e3, e4 = st.columns(2)
+            new_pw = e3.text_input("New Password", type="password", key="edit_pw")
+            new_pw_confirm = e4.text_input("Confirm New Password", type="password", key="edit_pw_confirm")
+
+            if st.form_submit_button("Save Changes", type="primary"):
+                if edit_role != "admin" and current["role"] == "admin" and db.count_admins() <= 1:
+                    st.error("Cannot demote the last remaining Admin.")
+                elif new_pw or new_pw_confirm:
+                    if new_pw != new_pw_confirm:
+                        st.error("New password fields do not match.")
+                    else:
+                        db.update_user(
+                            edit_username, name=edit_name, role=edit_role,
+                            region_explicit=True, region=None if edit_region == "All" or edit_role == "admin" else edit_region,
+                            password_hash=db.hash_password(new_pw),
+                        )
+                        st.success(f"'{edit_username}' updated (password reset).")
+                        st.rerun()
+                else:
+                    db.update_user(
+                        edit_username, name=edit_name, role=edit_role,
+                        region_explicit=True, region=None if edit_region == "All" or edit_role == "admin" else edit_region,
+                    )
+                    st.success(f"'{edit_username}' updated.")
+                    st.rerun()
+
     st.subheader("Delete User")
     deletable = [u for u in users_df["username"] if u != user["username"]]
     if deletable:
         target = st.selectbox("Select user", deletable)
+        confirm = st.checkbox(f"I understand this will permanently delete '{target}'.", key="delete_user_confirm")
         if st.button("Delete User"):
-            db.delete_user(target)
-            st.success(f"User '{target}' deleted.")
-            st.rerun()
+            target_row = users_df[users_df["username"] == target].iloc[0]
+            if not confirm:
+                st.error("Please tick the confirmation checkbox first.")
+            elif target_row["role"] == "admin" and db.count_admins() <= 1:
+                st.error("Cannot delete the last remaining Admin.")
+            else:
+                db.delete_user(target)
+                st.success(f"User '{target}' deleted.")
+                st.rerun()
 
 
 def show_daily_report(df, user):

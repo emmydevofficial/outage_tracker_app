@@ -1,0 +1,173 @@
+"""Transactional email via Resend for the Protection Guarantee workflow.
+
+Every email this app sends is also BCC'd to ADMIN_NOTIFY_EMAIL, so there is
+always one inbox with a full audit trail of every notification sent --
+no per-call opt-in needed, it's baked into send_email() itself.
+
+Sending is always best-effort: a Resend outage or bad address must never
+block an approve/reject/submit action, so failures are swallowed and
+logged to stdout (visible in the Streamlit process log) rather than raised.
+
+Branding: the TCN logo is embedded inline via Resend's CID-attachment
+support (not a hosted URL) so the email still renders the logo even if the
+app server is down or unreachable -- referenced in HTML as cid:tcn_logo,
+matching the attachments entry's content_id below.
+"""
+import base64
+import os
+from pathlib import Path
+
+import requests
+
+RESEND_API_KEY = os.getenv("RESEND_API_KEY")
+FROM_EMAIL = os.getenv("RESEND_FROM_EMAIL", "TCN Protection Guarantee <notifications@mail.emmyautomate.com>")
+ADMIN_NOTIFY_EMAIL = os.getenv("ADMIN_NOTIFY_EMAIL")
+
+LOGO_PATH = Path(__file__).parent / "assets" / "tcn_logo.png"
+LOGO_CONTENT_ID = "tcn_logo"
+
+TCN_BLUE = "#1e3a7a"
+TCN_RED = "#c81e28"
+TCN_TEAL = "#1F6C9F"
+TCN_GREEN = "#346538"
+TCN_AMBER = "#956400"
+
+
+def _logo_b64() -> str | None:
+    try:
+        return base64.b64encode(LOGO_PATH.read_bytes()).decode("ascii")
+    except Exception:
+        return None
+
+
+def _wrap_branded_html(body_html: str, badge_color: str, badge_text: str) -> str:
+    """Wraps a notification's inner HTML in the shared TCN-branded template:
+    a dark-blue header with the logo, a colored status badge, the message
+    body, and a plain-text footer. Table-based layout (not flexbox/divs for
+    the header) since Outlook's rendering engine ignores modern CSS."""
+    return f"""\
+<table cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:560px;margin:0 auto;border:1px solid #e5e5e5;border-radius:8px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;background:#ffffff;">
+  <tr>
+    <td style="background:{TCN_BLUE};padding:20px 24px;">
+      <table cellpadding="0" cellspacing="0" border="0">
+        <tr>
+          <td style="padding-right:12px;vertical-align:middle;">
+            <img src="cid:{LOGO_CONTENT_ID}" width="40" height="40" alt="TCN"
+                 style="display:block;border-radius:8px;background:#ffffff;padding:4px;">
+          </td>
+          <td style="vertical-align:middle;">
+            <div style="color:#ffffff;font-size:16px;font-weight:bold;">Transmission Company of Nigeria</div>
+            <div style="color:#c9d4ec;font-size:12px;letter-spacing:0.04em;text-transform:uppercase;">Protection Guarantee (OF.1)</div>
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+  <tr>
+    <td style="padding:24px 24px 8px 24px;">
+      <span style="display:inline-block;background:{badge_color};color:#ffffff;font-size:11px;font-weight:bold;
+                   letter-spacing:0.04em;text-transform:uppercase;padding:5px 12px;border-radius:999px;">
+        {badge_text}
+      </span>
+    </td>
+  </tr>
+  <tr>
+    <td style="padding:8px 24px 24px 24px;color:#37352F;font-size:15px;line-height:1.6;">
+      {body_html}
+    </td>
+  </tr>
+  <tr>
+    <td style="background:#FAFAFA;padding:16px 24px;font-size:12px;color:#8A8580;border-top:1px solid #e5e5e5;">
+      Automated notification from the TCN Incident &amp; Outage Request System. Please do not reply to this email.
+    </td>
+  </tr>
+</table>
+"""
+
+
+def send_email(to: str | None, subject: str, html: str) -> bool:
+    """Returns True if Resend accepted the email, False otherwise (missing
+    API key, missing recipient, or a request error) -- callers should treat
+    False as "couldn't notify" and carry on, not as a reason to fail."""
+    if not RESEND_API_KEY or not to:
+        return False
+
+    bcc = [ADMIN_NOTIFY_EMAIL] if ADMIN_NOTIFY_EMAIL and ADMIN_NOTIFY_EMAIL != to else []
+    payload = {"from": FROM_EMAIL, "to": [to], "subject": subject, "html": html}
+    if bcc:
+        payload["bcc"] = bcc
+
+    logo_b64 = _logo_b64()
+    if logo_b64:
+        payload["attachments"] = [{
+            "content": logo_b64,
+            "filename": "tcn_logo.png",
+            "content_type": "image/png",
+            "content_id": LOGO_CONTENT_ID,
+        }]
+
+    try:
+        r = requests.post(
+            "https://api.resend.com/emails",
+            headers={"Authorization": f"Bearer {RESEND_API_KEY}", "Content-Type": "application/json"},
+            json=payload,
+            timeout=10,
+        )
+        if r.status_code != 200:
+            print(f"[email_utils] Resend send failed ({r.status_code}): {r.text}")
+        return r.status_code == 200
+    except Exception as exc:
+        print(f"[email_utils] Resend send raised: {exc}")
+        return False
+
+
+def notify_pg_submitted(to: str | None, file_number: str, station_name: str) -> None:
+    body = (
+        f"<p>Your Protection Guarantee request for <b>{station_name}</b> "
+        f"(file no. <b>{file_number}</b>) has been submitted and is now with "
+        f"the TCN operator for review.</p>"
+    )
+    send_email(to, f"Protection Guarantee submitted -- {file_number}",
+               _wrap_branded_html(body, TCN_BLUE, "Submitted"))
+
+
+def notify_pg_forwarded_to_niso(to: str | None, file_number: str, station_name: str) -> None:
+    body = (
+        f"<p>Your Protection Guarantee request for <b>{station_name}</b> "
+        f"(file no. <b>{file_number}</b>) has been reviewed by the TCN operator "
+        f"and forwarded to NISO for final approval.</p>"
+    )
+    send_email(to, f"Protection Guarantee reviewed -- {file_number}",
+               _wrap_branded_html(body, TCN_TEAL, "Under NISO Review"))
+
+
+def notify_pg_approved(to: str | None, file_number: str, station_name: str) -> None:
+    body = (
+        f"<p>Your Protection Guarantee request for <b>{station_name}</b> "
+        f"(file no. <b>{file_number}</b>) has been <b>approved</b> by NISO.</p>"
+    )
+    send_email(to, f"Protection Guarantee APPROVED -- {file_number}",
+               _wrap_branded_html(body, TCN_GREEN, "Approved"))
+
+
+def notify_pg_sent_back_to_technical(to: str | None, file_number: str, station_name: str, note: str) -> None:
+    body = (
+        f"<p>Your Protection Guarantee request for <b>{station_name}</b> "
+        f"(file no. <b>{file_number}</b>) was sent back by the TCN operator for "
+        f"correction. Reason given:</p><blockquote style=\"margin:0;padding:10px 14px;background:#FBEAEA;"
+        f"border-left:3px solid {TCN_RED};border-radius:4px;\">{note}</blockquote>"
+        f"<p>Please use your original link to update and resubmit it.</p>"
+    )
+    send_email(to, f"Protection Guarantee needs correction -- {file_number}",
+               _wrap_branded_html(body, TCN_RED, "Needs Correction"))
+
+
+def notify_pg_sent_back_to_tcn(to: str | None, file_number: str, station_name: str, note: str) -> None:
+    body = (
+        f"<p>NISO sent your Protection Guarantee request for <b>{station_name}</b> "
+        f"(file no. <b>{file_number}</b>) back to the TCN operator for further review. "
+        f"Reason given:</p><blockquote style=\"margin:0;padding:10px 14px;background:#FBF3E3;"
+        f"border-left:3px solid {TCN_AMBER};border-radius:4px;\">{note}</blockquote>"
+    )
+    send_email(to, f"Protection Guarantee sent back to TCN -- {file_number}",
+               _wrap_branded_html(body, TCN_AMBER, "Sent Back To TCN"))

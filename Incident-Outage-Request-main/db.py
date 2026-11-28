@@ -10,6 +10,7 @@ the same pattern repeated: its own table, same sync_runs audit trail).
 Every pull is additive and permanent -- rows are inserted or updated by
 sync_id, never removed or hidden by a sync.
 """
+import datetime as dt
 import os
 import re
 from io import StringIO
@@ -145,7 +146,7 @@ def get_user(username: str) -> dict | None:
     engine = get_engine()
     with engine.connect() as conn:
         row = conn.execute(
-            text("SELECT username, name, role, region FROM users WHERE username = :u"),
+            text("SELECT username, name, role, region, email FROM users WHERE username = :u"),
             {"u": username},
         ).mappings().fetchone()
     return dict(row) if row else None
@@ -167,23 +168,26 @@ def get_user_role_and_region(username: str) -> tuple:
 def list_users() -> pd.DataFrame:
     engine = get_engine()
     return pd.read_sql_query(
-        text("SELECT username, name, role, region, created_at FROM users ORDER BY created_at"),
+        text("SELECT username, name, role, region, email, created_at FROM users ORDER BY created_at"),
         engine,
     )
 
 
-def create_user(username: str, password_hash: str, name: str, role: str, region: str | None) -> None:
+def create_user(username: str, password_hash: str, name: str, role: str, region: str | None,
+                 email: str | None = None) -> None:
     engine = get_engine()
     query = text("""
-        INSERT INTO users (username, password_hash, name, role, region)
-        VALUES (:u, :p, :n, :r, :region)
+        INSERT INTO users (username, password_hash, name, role, region, email)
+        VALUES (:u, :p, :n, :r, :region, :email)
     """)
     with engine.begin() as conn:
-        conn.execute(query, {"u": username, "p": password_hash, "n": name, "r": role, "region": region})
+        conn.execute(query, {"u": username, "p": password_hash, "n": name, "r": role,
+                             "region": region, "email": email})
 
 
 def update_user(username: str, *, password_hash: str | None = None, name: str | None = None,
-                 role: str | None = None, region_explicit: bool = False, region: str | None = None) -> None:
+                 role: str | None = None, region_explicit: bool = False, region: str | None = None,
+                 email: str | None = None) -> None:
     engine = get_engine()
     sets, params = [], {"u": username}
     if password_hash is not None:
@@ -198,6 +202,9 @@ def update_user(username: str, *, password_hash: str | None = None, name: str | 
     if region_explicit:
         sets.append("region = :region")
         params["region"] = region
+    if email is not None:
+        sets.append("email = :email")
+        params["email"] = email
     if not sets:
         return
     query = text(f"UPDATE users SET {', '.join(sets)} WHERE username = :u")
@@ -209,6 +216,12 @@ def delete_user(username: str) -> None:
     engine = get_engine()
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM users WHERE username = :u"), {"u": username})
+
+
+def count_admins() -> int:
+    engine = get_engine()
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT count(*) FROM users WHERE role = 'admin'")).scalar()
 
 
 # -----------------------------
@@ -838,3 +851,183 @@ def list_available_daily_max_min_months(region: str | None = None) -> list:
     with engine.connect() as conn:
         rows = conn.execute(query, params).fetchall()
     return [r[0] for r in rows if r[0]]
+
+
+# -----------------------------
+# PROTECTION GUARANTEE (OF.1) WORKFLOW
+# -----------------------------
+# Stage 1 (technical staff, via magic link) -> Stage 2 (TCN operator,
+# review/edit/approve-or-reject) -> Stage 3 (NISO operator, final
+# approval-or-reject-to-TCN). See sql/protection_guarantee_tables.sql for
+# the full column list and status values.
+
+_PG_SEQUENCES = {"WP": "pg_file_seq_wp", "WTP": "pg_file_seq_wtp", "SG": "pg_file_seq_sg"}
+
+
+def list_technical_staff(region: str | None = None) -> pd.DataFrame:
+    """tcn_technical accounts available to pick when creating a link --
+    scoped to region unless None (admin creating for any region)."""
+    engine = get_engine()
+    where = "WHERE role = 'tcn_technical'" + (" AND region = :region" if region else "")
+    params = {"region": region} if region else {}
+    return pd.read_sql_query(text(f"SELECT username, name, email FROM users {where} ORDER BY name"), engine, params=params)
+
+
+def create_protection_guarantee(region: str, technical_username: str, created_by: str,
+                                 link_token: str, expires_at) -> int:
+    """Creates the request row with status='awaiting_technical'. No
+    permit_type/file_number yet -- "For a" (Work Permit / Work & Test
+    Permit / Station Guarantee) is the technical staff's own choice on
+    the form, not the TCN operator's, so the file number (which encodes
+    the permit type) can't be assigned until Stage 1 is submitted.
+    Returns the new request_id."""
+    engine = get_engine()
+    with engine.begin() as conn:
+        request_id = conn.execute(text("""
+            INSERT INTO protection_guarantee (region, link_token, link_expires_at, technical_username, created_by)
+            VALUES (:region, :token, :expires, :tech, :by)
+            RETURNING request_id
+        """), {"region": region, "token": link_token, "expires": expires_at,
+               "tech": technical_username, "by": created_by}).scalar_one()
+    return request_id
+
+
+def get_protection_guarantee_by_token(token: str) -> dict | None:
+    engine = get_engine()
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT * FROM protection_guarantee WHERE link_token = :t"), {"t": token}).mappings().fetchone()
+    return dict(row) if row else None
+
+
+def get_protection_guarantee(request_id: int) -> dict | None:
+    engine = get_engine()
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT * FROM protection_guarantee WHERE request_id = :r"), {"r": request_id}).mappings().fetchone()
+    return dict(row) if row else None
+
+
+def list_protection_guarantee(status: str | None = None, region: str | None = None,
+                               technical_username: str | None = None,
+                               applied_from: dt.date | None = None,
+                               applied_to: dt.date | None = None,
+                               created_from: dt.date | None = None,
+                               created_to: dt.date | None = None) -> pd.DataFrame:
+    """applied_from/applied_to filter on technical_submitted_at (the date
+    the technical staff actually submitted Stage 1) -- meaningless for a
+    request that's still awaiting_technical, so use created_from/created_to
+    (the date the TCN operator created the link) for a filter meant to
+    cover every status, e.g. an all-requests history view. Both ranges are
+    inclusive on both ends, by calendar day."""
+    engine = get_engine()
+    clauses, params = [], {}
+    if status:
+        clauses.append("status = :status")
+        params["status"] = status
+    if region:
+        clauses.append("region = :region")
+        params["region"] = region
+    if technical_username:
+        clauses.append("technical_username = :tech")
+        params["tech"] = technical_username
+    if applied_from:
+        clauses.append("technical_submitted_at >= :applied_from")
+        params["applied_from"] = applied_from
+    if applied_to:
+        clauses.append("technical_submitted_at < :applied_to_excl")
+        params["applied_to_excl"] = applied_to + dt.timedelta(days=1)
+    if created_from:
+        clauses.append("created_at >= :created_from")
+        params["created_from"] = created_from
+    if created_to:
+        clauses.append("created_at < :created_to_excl")
+        params["created_to_excl"] = created_to + dt.timedelta(days=1)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    return pd.read_sql_query(
+        text(f"SELECT * FROM protection_guarantee {where} ORDER BY created_at DESC"), engine, params=params)
+
+
+def expire_overdue_links() -> int:
+    """Lazy sweep: any 'awaiting_technical' request whose link has passed
+    its expiry becomes 'expired'. Called at the top of the TCN/NISO queue
+    pages and the fill-form page itself, same lazy-sweep pattern as the
+    33kV app's upload-file purge."""
+    engine = get_engine()
+    with engine.begin() as conn:
+        result = conn.execute(text("""
+            UPDATE protection_guarantee SET status = 'expired', updated_at = now()
+            WHERE status = 'awaiting_technical' AND link_expires_at < now()
+        """))
+    return result.rowcount
+
+
+def submit_protection_guarantee_stage1(request_id: int, permit_type: str, **fields) -> str:
+    """Technical staff's submission: assigns the file number from that
+    permit type's own sequence, saves every Stage 1 field, and advances
+    to pending_tcn_review. Returns the assigned file_number."""
+    engine = get_engine()
+    seq_name = _PG_SEQUENCES[permit_type]
+    sets = ", ".join(f"{k} = :{k}" for k in fields)
+    with engine.begin() as conn:
+        seq_val = conn.execute(text(f"SELECT nextval('{seq_name}')")).scalar_one()
+        file_number = f"OF1/APG/{permit_type}/{seq_val:06d}"
+        conn.execute(text(f"""
+            UPDATE protection_guarantee
+            SET {(sets + ', ') if sets else ''} permit_type = :permit_type, file_number = :file_number,
+                status = 'pending_tcn_review', technical_submitted_at = now(), updated_at = now()
+            WHERE request_id = :request_id
+        """), {**fields, "permit_type": permit_type, "file_number": file_number, "request_id": request_id})
+    return file_number
+
+
+def tcn_forward_to_niso(request_id: int, reviewed_by: str, **fields) -> None:
+    """TCN operator's approve-and-forward -- may include edited Stage 1
+    fields plus their own Stage 2 fields. Advances to pending_niso_review."""
+    engine = get_engine()
+    sets = ", ".join(f"{k} = :{k}" for k in fields)
+    engine_params = {**fields, "request_id": request_id, "reviewed_by": reviewed_by}
+    with engine.begin() as conn:
+        conn.execute(text(f"""
+            UPDATE protection_guarantee
+            SET {(sets + ', ') if sets else ''} status = 'pending_niso_review',
+                tcn_reviewed_by_username = :reviewed_by, tcn_reviewed_at = now(), updated_at = now()
+            WHERE request_id = :request_id
+        """), engine_params)
+
+
+def tcn_reject_to_technical(request_id: int, reviewed_by: str, rejection_note: str, new_expires_at) -> None:
+    """Sends it back to the SAME magic link (token unchanged), with a
+    fresh expiry window, so the technical staff doesn't need a new link."""
+    engine = get_engine()
+    with engine.begin() as conn:
+        conn.execute(text("""
+            UPDATE protection_guarantee
+            SET status = 'awaiting_technical', tcn_rejection_note = :note,
+                tcn_reviewed_by_username = :reviewed_by, tcn_reviewed_at = now(),
+                link_expires_at = :expires, updated_at = now()
+            WHERE request_id = :request_id
+        """), {"note": rejection_note, "reviewed_by": reviewed_by, "expires": new_expires_at, "request_id": request_id})
+
+
+def niso_approve(request_id: int, reviewed_by: str, niso_approved_by: str, niso_approved_date) -> None:
+    engine = get_engine()
+    with engine.begin() as conn:
+        conn.execute(text("""
+            UPDATE protection_guarantee
+            SET status = 'approved', niso_approved_by = :approved_by, niso_approved_date = :approved_date,
+                niso_reviewed_by_username = :reviewed_by, niso_reviewed_at = now(), updated_at = now()
+            WHERE request_id = :request_id
+        """), {"approved_by": niso_approved_by, "approved_date": niso_approved_date,
+               "reviewed_by": reviewed_by, "request_id": request_id})
+
+
+def niso_reject_to_tcn(request_id: int, reviewed_by: str, rejection_note: str) -> None:
+    """Sends it back to the TCN operator's queue, not to the technical
+    staff directly -- only TCN can edit Stage 1/2 fields."""
+    engine = get_engine()
+    with engine.begin() as conn:
+        conn.execute(text("""
+            UPDATE protection_guarantee
+            SET status = 'pending_tcn_review', niso_rejection_note = :note,
+                niso_reviewed_by_username = :reviewed_by, niso_reviewed_at = now(), updated_at = now()
+            WHERE request_id = :request_id
+        """), {"note": rejection_note, "reviewed_by": reviewed_by, "request_id": request_id})
