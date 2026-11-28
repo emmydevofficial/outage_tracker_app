@@ -85,14 +85,7 @@ def _wrap_branded_html(body_html: str, badge_color: str, badge_text: str) -> str
 """
 
 
-def send_email(to: str | None, subject: str, html: str) -> bool:
-    """Returns True if Resend accepted the email, False otherwise (missing
-    API key, missing recipient, or a request error) -- callers should treat
-    False as "couldn't notify" and carry on, not as a reason to fail."""
-    if not RESEND_API_KEY or not to:
-        return False
-
-    bcc = [ADMIN_NOTIFY_EMAIL] if ADMIN_NOTIFY_EMAIL and ADMIN_NOTIFY_EMAIL != to else []
+def _post_to_resend(to: str, subject: str, html: str, bcc: list[str] | None = None) -> bool:
     payload = {"from": FROM_EMAIL, "to": [to], "subject": subject, "html": html}
     if bcc:
         payload["bcc"] = bcc
@@ -114,11 +107,39 @@ def send_email(to: str | None, subject: str, html: str) -> bool:
             timeout=10,
         )
         if r.status_code != 200:
-            print(f"[email_utils] Resend send failed ({r.status_code}): {r.text}")
+            print(f"[email_utils] Resend send to {to!r} failed ({r.status_code}): {r.text}")
         return r.status_code == 200
     except Exception as exc:
-        print(f"[email_utils] Resend send raised: {exc}")
+        print(f"[email_utils] Resend send to {to!r} raised: {exc}")
         return False
+
+
+def send_email(to: str | None, subject: str, html: str) -> bool:
+    """Returns True if Resend accepted the email to the primary recipient,
+    False otherwise (missing API key, missing recipient, or a request
+    error) -- callers should treat False as "couldn't notify" and carry
+    on, not as a reason to fail.
+
+    The admin BCC rides along on the primary send when possible, but a bad
+    or missing recipient address (e.g. a placeholder like name@example.com,
+    which Resend's API rejects outright) must never cause the admin's own
+    monitoring copy to silently vanish too -- so if the primary send fails
+    or there's no recipient at all, the admin still gets a standalone copy,
+    tagged in the subject so it's clear the intended recipient didn't."""
+    if not RESEND_API_KEY:
+        return False
+
+    admin_bcc = [ADMIN_NOTIFY_EMAIL] if ADMIN_NOTIFY_EMAIL and ADMIN_NOTIFY_EMAIL != to else []
+
+    sent_to_primary = False
+    if to:
+        sent_to_primary = _post_to_resend(to, subject, html, bcc=admin_bcc or None)
+
+    if not sent_to_primary and admin_bcc:
+        reason = "no email on file for recipient" if not to else "primary recipient send failed"
+        _post_to_resend(ADMIN_NOTIFY_EMAIL, f"[{reason}] {subject}", html)
+
+    return sent_to_primary
 
 
 def notify_pg_submitted(to: str | None, file_number: str, station_name: str) -> None:
