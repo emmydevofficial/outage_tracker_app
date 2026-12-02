@@ -12,10 +12,11 @@ import db
 from auth import current_region, pg_sees_all_regions, require_tcn_operator
 from activity_log import log_activity
 from branding import one_indexed, page_header
-from email_utils import notify_pg_forwarded_to_niso, notify_pg_sent_back_to_technical
+from email_utils import notify_niso_assigned, notify_pg_forwarded_to_niso, notify_pg_sent_back_to_technical
 from protection_guarantee import (
     DEFAULT_SWITCHING_TIME_MINUTES, PERMIT_TYPES, calculate_apparatus_outage,
     calculate_working_time_minutes, day_name, format_minutes_as_hours,
+    is_valid_email, join_cc_emails, resolve_notify_target, split_cc_emails,
 )
 
 page_header("Review Protection Guarantee (TCN)", "OF.1 · Stage 2 — review, edit, approve or send back")
@@ -67,7 +68,15 @@ if req.get("niso_rejection_note"):
 
 st.subheader(f"{req['file_number']} — {PERMIT_TYPES.get(req['permit_type'], req['permit_type'])}")
 
+existing_cc = split_cc_emails(req.get("requester_email_cc"))
+
 with st.expander("Stage 1 (technical staff) — edit if needed", expanded=True):
+    st.markdown("**Notification Email(s)**")
+    ec1, ec2, ec3 = st.columns(3)
+    email_1 = ec1.text_input("Email 1 (required)", value=req.get("requester_email") or "")
+    email_2 = ec2.text_input("Email 2 (optional, CC)", value=existing_cc[0] if len(existing_cc) > 0 else "")
+    email_3 = ec3.text_input("Email 3 (optional, CC)", value=existing_cc[1] if len(existing_cc) > 1 else "")
+
     station_name = st.text_input("Name of Station", value=req.get("station_name") or "")
     c1, c2 = st.columns(2)
     with c1:
@@ -115,13 +124,26 @@ tcn_approved_time = c9.time_input(
     "Time", value=req.get("tcn_approved_time") or dt.datetime.now().time(), key="tcn_appr_time")
 tcn_approved_date = c10.date_input("Date", value=req.get("tcn_approved_date") or dt.date.today(), key="tcn_appr_date")
 
+niso_notify_email = st.text_input(
+    "NISO Staff Email (to notify when forwarding)", value=req.get("niso_notify_email") or "",
+    help="This person gets emailed directly so nothing waits unnoticed -- any NISO operator covering "
+         "this region can still act on it from their own queue regardless of who's emailed.",
+)
+
 col_approve, col_reject = st.columns(2)
 with col_approve:
     if st.button("✅ Approve & Forward to NISO", type="primary", use_container_width=True):
+        cc_emails = [e for e in (email_2, email_3) if e and e.strip()]
         if working_time is None:
             st.error("Fix the issued/surrendered times above first.")
         elif not tcn_approved_by:
             st.error("Enter who is approving (System/Regional Manager) before forwarding.")
+        elif not is_valid_email(email_1):
+            st.error("Email 1 is required and must be a valid email address.")
+        elif any(not is_valid_email(e) for e in cc_emails):
+            st.error("Email 2/3 must be valid email addresses, or left blank.")
+        elif not is_valid_email(niso_notify_email):
+            st.error("Enter a valid NISO Staff Email before forwarding.")
         else:
             db.tcn_forward_to_niso(
                 req["request_id"], reviewed_by=st.session_state.get("username"),
@@ -134,11 +156,14 @@ with col_approve:
                 notes_re_outage=notes_re_outage, switching_time_minutes=int(switching_time_minutes),
                 working_time_minutes=working_time, apparatus_outage_from=outage_from, apparatus_outage_to=outage_to,
                 tcn_approved_by=tcn_approved_by, tcn_approved_time=tcn_approved_time, tcn_approved_date=tcn_approved_date,
+                requester_email=email_1.strip(), requester_email_cc=join_cc_emails(cc_emails),
+                niso_notify_email=niso_notify_email.strip(),
             )
-            log_activity("protection_guarantee_tcn_approve", f"{req['file_number']} forwarded to NISO")
-            technical_user = db.get_user(req["technical_username"])
-            notify_pg_forwarded_to_niso(
-                technical_user.get("email") if technical_user else None, req["file_number"], station_name)
+            log_activity("protection_guarantee_tcn_approve",
+                         f"{req['file_number']} forwarded to NISO ({niso_notify_email.strip()})")
+            notify_pg_forwarded_to_niso(email_1.strip(), req["file_number"], station_name,
+                                         cc=cc_emails or None, niso_email=niso_notify_email.strip())
+            notify_niso_assigned(niso_notify_email.strip(), req["file_number"], station_name, req["region"])
             st.success("Forwarded to NISO.")
             del st.session_state["tcn_queue_table"]
             st.rerun()
@@ -159,9 +184,8 @@ with col_reject:
                 log_activity("protection_guarantee_tcn_reject",
                              f"{req['file_number']} sent back to technical staff: {rejection_note}")
                 technical_user = db.get_user(req["technical_username"])
-                notify_pg_sent_back_to_technical(
-                    technical_user.get("email") if technical_user else None,
-                    req["file_number"], station_name, rejection_note)
+                to, cc = resolve_notify_target(req, technical_user.get("email") if technical_user else None)
+                notify_pg_sent_back_to_technical(to, req["file_number"], station_name, rejection_note, cc=cc)
                 st.success("Sent back to technical staff — their link is reopened.")
                 del st.session_state["tcn_queue_table"]
                 st.rerun()

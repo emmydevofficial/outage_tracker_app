@@ -139,7 +139,8 @@ def read_outages(period_start: dt.date, period_end: dt.date) -> pd.DataFrame:
 def read_sla() -> pd.DataFrame:
     engine = get_engine()
     df = pd.read_sql_query(text(
-        "SELECT region, disco, station, feeder_name, feeder_band, minimum_supply_hours, maximum_outage_hours "
+        "SELECT region, disco, station, feeder_name, feeder_band, minimum_supply_hours, maximum_outage_hours, "
+        "feeder_tariff_ngn_per_kwh "
         "FROM tcn_sla_compliance"), engine)
     df["disco_norm"] = df["disco"].map(normalize_disco)
     df["station_norm"] = df["station"].map(normalize_station)
@@ -161,15 +162,20 @@ def read_default_tariff() -> float:
     return read_tariff_settings()
 
 
-def sla_lookup(sla_df: pd.DataFrame) -> dict[tuple[str, str], tuple[str, str, str | None]]:
-    """(station_norm, feeder_norm) -> (band, region, disco_norm). Only
-    rows with a real band are kept -- a feeder missing entirely, or
+def sla_lookup(sla_df: pd.DataFrame) -> dict[tuple[str, str], tuple[str, str, str | None, float | None]]:
+    """(station_norm, feeder_norm) -> (band, region, disco_norm, feeder_tariff).
+    Only rows with a real band are kept -- a feeder missing entirely, or
     present with a blank band, both fall back to Band A (assumed) per the
-    same rule, so both cases are simply "not in this dict"."""
+    same rule, so both cases are simply "not in this dict". feeder_tariff
+    is this specific feeder's own rate (from a MYTO import or manual
+    upload) when set, else None -- callers fall back to the disco+band
+    tariff_rates table in that case."""
     out = {}
     for r in sla_df.itertuples():
         if r.band:
-            out[(r.station_norm, r.feeder_norm)] = (r.band, r.region, r.disco_norm)
+            tariff = getattr(r, "feeder_tariff_ngn_per_kwh", None)
+            tariff = float(tariff) if tariff is not None and not pd.isna(tariff) else None
+            out[(r.station_norm, r.feeder_norm)] = (r.band, r.region, r.disco_norm, tariff)
     return out
 
 

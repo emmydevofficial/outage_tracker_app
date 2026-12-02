@@ -114,3 +114,14 @@ ALTER TABLE protection_guarantee DROP COLUMN IF EXISTS apparatus_outage_from;
 ALTER TABLE protection_guarantee ADD COLUMN apparatus_outage_from TIMESTAMP;
 ALTER TABLE protection_guarantee DROP COLUMN IF EXISTS apparatus_outage_to;
 ALTER TABLE protection_guarantee ADD COLUMN apparatus_outage_to TIMESTAMP;
+
+-- Migration (2026-12-02): the requester's own notification email(s) --
+-- entered by the TCN operator when creating the link (sent the link by
+-- email immediately), pre-filled (and editable) on the Stage 1 form
+-- either way, and used for every stage's email notification. Up to 3
+-- total: requester_email is the primary recipient, requester_email_cc
+-- holds up to 2 more as a comma-separated list, CC'd. Requests created
+-- before this migration have both columns NULL -- notification code
+-- falls back to the technical_username account's own email in that case.
+ALTER TABLE protection_guarantee ADD COLUMN IF NOT EXISTS requester_email TEXT;
+ALTER TABLE protection_guarantee ADD COLUMN IF NOT EXISTS requester_email_cc TEXT;

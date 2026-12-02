@@ -85,8 +85,11 @@ def _wrap_branded_html(body_html: str, badge_color: str, badge_text: str) -> str
 """
 
 
-def _post_to_resend(to: str, subject: str, html: str, bcc: list[str] | None = None) -> bool:
+def _post_to_resend(to: str, subject: str, html: str, cc: list[str] | None = None,
+                     bcc: list[str] | None = None) -> bool:
     payload = {"from": FROM_EMAIL, "to": [to], "subject": subject, "html": html}
+    if cc:
+        payload["cc"] = cc
     if bcc:
         payload["bcc"] = bcc
 
@@ -114,11 +117,14 @@ def _post_to_resend(to: str, subject: str, html: str, bcc: list[str] | None = No
         return False
 
 
-def send_email(to: str | None, subject: str, html: str) -> bool:
+def send_email(to: str | None, subject: str, html: str, cc: list[str] | None = None) -> bool:
     """Returns True if Resend accepted the email to the primary recipient,
     False otherwise (missing API key, missing recipient, or a request
     error) -- callers should treat False as "couldn't notify" and carry
     on, not as a reason to fail.
+
+    cc: up to 2 additional requester-entered addresses (the primary `to`
+    is always the first email entered on the form or at link-creation).
 
     The admin BCC rides along on the primary send when possible, but a bad
     or missing recipient address (e.g. a placeholder like name@example.com,
@@ -133,7 +139,7 @@ def send_email(to: str | None, subject: str, html: str) -> bool:
 
     sent_to_primary = False
     if to:
-        sent_to_primary = _post_to_resend(to, subject, html, bcc=admin_bcc or None)
+        sent_to_primary = _post_to_resend(to, subject, html, cc=cc, bcc=admin_bcc or None)
 
     if not sent_to_primary and admin_bcc:
         reason = "no email on file for recipient" if not to else "primary recipient send failed"
@@ -142,36 +148,71 @@ def send_email(to: str | None, subject: str, html: str) -> bool:
     return sent_to_primary
 
 
-def notify_pg_submitted(to: str | None, file_number: str, station_name: str) -> None:
+APP_LOGIN_URL = os.getenv("INCIDENT_APP_BASE_URL", "http://93.127.137.148:8503")
+
+
+def notify_niso_assigned(to: str | None, file_number: str, station_name: str, region: str) -> bool:
+    """Sent to a specific NISO staff member's email when a TCN operator
+    forwards a request for final approval -- a heads-up to log in and
+    look, not an access grant (any NISO operator covering the region can
+    already act on it from their own queue regardless)."""
+    body = (
+        f"<p>A Protection Guarantee request for <b>{station_name}</b> ({region} region, "
+        f"file no. <b>{file_number}</b>) has been reviewed by the TCN operator and is now "
+        f"waiting for your final approval.</p>"
+        f"<p><a href=\"{APP_LOGIN_URL}\" style=\"display:inline-block;background:{TCN_TEAL};color:#ffffff;"
+        f"text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:bold;\">Log in to review</a></p>"
+    )
+    return send_email(to, f"Protection Guarantee awaiting your approval -- {file_number}",
+                       _wrap_branded_html(body, TCN_TEAL, "Awaiting Your Approval"))
+
+
+def notify_pg_link_created(to: str | None, link_url: str, region: str, expires_at) -> bool:
+    body = (
+        f"<p>You've been asked to fill out a Protection Guarantee (OF.1) request for the "
+        f"<b>{region}</b> region.</p>"
+        f"<p><a href=\"{link_url}\" style=\"display:inline-block;background:{TCN_BLUE};color:#ffffff;"
+        f"text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:bold;\">Open the form</a></p>"
+        f"<p style=\"font-size:13px;color:#8A8580;\">Or copy this link: {link_url}</p>"
+        f"<p>This link is valid until <b>{expires_at:%Y-%m-%d %H:%M}</b>.</p>"
+    )
+    return send_email(to, "Protection Guarantee (OF.1) -- please fill this form",
+                       _wrap_branded_html(body, TCN_BLUE, "Action Needed"))
+
+
+def notify_pg_submitted(to: str | None, file_number: str, station_name: str, cc: list[str] | None = None) -> bool:
     body = (
         f"<p>Your Protection Guarantee request for <b>{station_name}</b> "
         f"(file no. <b>{file_number}</b>) has been submitted and is now with "
         f"the TCN operator for review.</p>"
     )
-    send_email(to, f"Protection Guarantee submitted -- {file_number}",
-               _wrap_branded_html(body, TCN_BLUE, "Submitted"))
+    return send_email(to, f"Protection Guarantee submitted -- {file_number}",
+               _wrap_branded_html(body, TCN_BLUE, "Submitted"), cc=cc)
 
 
-def notify_pg_forwarded_to_niso(to: str | None, file_number: str, station_name: str) -> None:
+def notify_pg_forwarded_to_niso(to: str | None, file_number: str, station_name: str,
+                                 cc: list[str] | None = None, niso_email: str | None = None) -> bool:
+    assigned_note = f" (now with <b>{niso_email}</b> for approval)" if niso_email else ""
     body = (
         f"<p>Your Protection Guarantee request for <b>{station_name}</b> "
         f"(file no. <b>{file_number}</b>) has been reviewed by the TCN operator "
-        f"and forwarded to NISO for final approval.</p>"
+        f"and forwarded to NISO for final approval{assigned_note}.</p>"
     )
-    send_email(to, f"Protection Guarantee reviewed -- {file_number}",
-               _wrap_branded_html(body, TCN_TEAL, "Under NISO Review"))
+    return send_email(to, f"Protection Guarantee reviewed -- {file_number}",
+               _wrap_branded_html(body, TCN_TEAL, "Under NISO Review"), cc=cc)
 
 
-def notify_pg_approved(to: str | None, file_number: str, station_name: str) -> None:
+def notify_pg_approved(to: str | None, file_number: str, station_name: str, cc: list[str] | None = None) -> bool:
     body = (
         f"<p>Your Protection Guarantee request for <b>{station_name}</b> "
         f"(file no. <b>{file_number}</b>) has been <b>approved</b> by NISO.</p>"
     )
-    send_email(to, f"Protection Guarantee APPROVED -- {file_number}",
-               _wrap_branded_html(body, TCN_GREEN, "Approved"))
+    return send_email(to, f"Protection Guarantee APPROVED -- {file_number}",
+               _wrap_branded_html(body, TCN_GREEN, "Approved"), cc=cc)
 
 
-def notify_pg_sent_back_to_technical(to: str | None, file_number: str, station_name: str, note: str) -> None:
+def notify_pg_sent_back_to_technical(to: str | None, file_number: str, station_name: str, note: str,
+                                      cc: list[str] | None = None) -> bool:
     body = (
         f"<p>Your Protection Guarantee request for <b>{station_name}</b> "
         f"(file no. <b>{file_number}</b>) was sent back by the TCN operator for "
@@ -179,16 +220,17 @@ def notify_pg_sent_back_to_technical(to: str | None, file_number: str, station_n
         f"border-left:3px solid {TCN_RED};border-radius:4px;\">{note}</blockquote>"
         f"<p>Please use your original link to update and resubmit it.</p>"
     )
-    send_email(to, f"Protection Guarantee needs correction -- {file_number}",
-               _wrap_branded_html(body, TCN_RED, "Needs Correction"))
+    return send_email(to, f"Protection Guarantee needs correction -- {file_number}",
+               _wrap_branded_html(body, TCN_RED, "Needs Correction"), cc=cc)
 
 
-def notify_pg_sent_back_to_tcn(to: str | None, file_number: str, station_name: str, note: str) -> None:
+def notify_pg_sent_back_to_tcn(to: str | None, file_number: str, station_name: str, note: str,
+                                cc: list[str] | None = None) -> bool:
     body = (
         f"<p>NISO sent your Protection Guarantee request for <b>{station_name}</b> "
         f"(file no. <b>{file_number}</b>) back to the TCN operator for further review. "
         f"Reason given:</p><blockquote style=\"margin:0;padding:10px 14px;background:#FBF3E3;"
         f"border-left:3px solid {TCN_AMBER};border-radius:4px;\">{note}</blockquote>"
     )
-    send_email(to, f"Protection Guarantee sent back to TCN -- {file_number}",
-               _wrap_branded_html(body, TCN_AMBER, "Sent Back To TCN"))
+    return send_email(to, f"Protection Guarantee sent back to TCN -- {file_number}",
+               _wrap_branded_html(body, TCN_AMBER, "Sent Back To TCN"), cc=cc)

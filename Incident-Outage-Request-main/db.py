@@ -874,21 +874,28 @@ def list_technical_staff(region: str | None = None) -> pd.DataFrame:
 
 
 def create_protection_guarantee(region: str, technical_username: str, created_by: str,
-                                 link_token: str, expires_at) -> int:
+                                 link_token: str, expires_at, requester_email: str | None = None) -> int:
     """Creates the request row with status='awaiting_technical'. No
     permit_type/file_number yet -- "For a" (Work Permit / Work & Test
     Permit / Station Guarantee) is the technical staff's own choice on
     the form, not the TCN operator's, so the file number (which encodes
     the permit type) can't be assigned until Stage 1 is submitted.
+
+    requester_email: when the TCN operator enters an email at
+    link-creation time (so the link itself can be emailed), it's stored
+    here immediately and shows up locked/read-only on the Stage 1 form --
+    NULL when the operator is about to fill Stage 1 themselves instead,
+    in which case the form's own email field starts blank and editable.
+
     Returns the new request_id."""
     engine = get_engine()
     with engine.begin() as conn:
         request_id = conn.execute(text("""
-            INSERT INTO protection_guarantee (region, link_token, link_expires_at, technical_username, created_by)
-            VALUES (:region, :token, :expires, :tech, :by)
+            INSERT INTO protection_guarantee (region, link_token, link_expires_at, technical_username, created_by, requester_email)
+            VALUES (:region, :token, :expires, :tech, :by, :email)
             RETURNING request_id
         """), {"region": region, "token": link_token, "expires": expires_at,
-               "tech": technical_username, "by": created_by}).scalar_one()
+               "tech": technical_username, "by": created_by, "email": requester_email}).scalar_one()
     return request_id
 
 

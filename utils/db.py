@@ -789,6 +789,67 @@ def read_tcn_sla_compliance() -> pd.DataFrame:
 
 
 # -----------------------------
+# SLA FEEDER BAND/TARIFF UPLOADS (MYTO import + manual CSV/Excel upload)
+# -----------------------------
+
+@st.cache_data(ttl=300)
+def list_sla_feeders_full() -> pd.DataFrame:
+    """Every tcn_sla_compliance row with its full identity + band/tariff
+    columns -- used by both upload pages' matching logic and by the
+    Tariff Settings page's "download all feeders" export."""
+    engine = get_engine()
+    query = text("""
+        SELECT id, region, disco, station, feeder_name, feeder_band,
+               feeder_tariff_ngn_per_kwh, tariff_source, tariff_updated_at, tariff_updated_by
+        FROM tcn_sla_compliance
+        ORDER BY region, disco, station, feeder_name
+    """)
+    return pd.read_sql_query(query, engine)
+
+
+def update_sla_feeder_band_tariff(sla_id: int, band: str, tariff: float,
+                                   min_supply_hours: int, max_outage_hours: int,
+                                   source: str, updated_by: str | None) -> None:
+    """Updates an existing feeder's band + tariff together with the two
+    derived hour columns (two legacy report pages read maximum_outage_hours
+    directly, so it must never drift from feeder_band)."""
+    engine = get_engine()
+    query = text("""
+        UPDATE tcn_sla_compliance
+        SET feeder_band = :band, feeder_tariff_ngn_per_kwh = :tariff,
+            minimum_supply_hours = :min_hrs, maximum_outage_hours = :max_hrs,
+            tariff_source = :source, tariff_updated_at = now(), tariff_updated_by = :updated_by
+        WHERE id = :id
+    """)
+    with engine.begin() as conn:
+        conn.execute(query, {"id": sla_id, "band": band, "tariff": tariff,
+                              "min_hrs": min_supply_hours, "max_hrs": max_outage_hours,
+                              "source": source, "updated_by": updated_by})
+
+
+def insert_sla_feeder(region: str | None, disco: str, station: str | None, feeder_name: str,
+                       band: str, tariff: float, min_supply_hours: int, max_outage_hours: int,
+                       source: str, updated_by: str | None) -> int:
+    """Inserts a brand-new feeder (one not previously tracked in
+    tcn_sla_compliance at all). Returns the new row's id."""
+    engine = get_engine()
+    query = text("""
+        INSERT INTO tcn_sla_compliance
+            (region, disco, station, feeder_name, feeder_band, feeder_tariff_ngn_per_kwh,
+             minimum_supply_hours, maximum_outage_hours, tariff_source, tariff_updated_at, tariff_updated_by)
+        VALUES (:region, :disco, :station, :feeder_name, :band, :tariff,
+                :min_hrs, :max_hrs, :source, now(), :updated_by)
+        RETURNING id
+    """)
+    with engine.begin() as conn:
+        return conn.execute(query, {
+            "region": region, "disco": disco, "station": station, "feeder_name": feeder_name,
+            "band": band, "tariff": tariff, "min_hrs": min_supply_hours, "max_hrs": max_outage_hours,
+            "source": source, "updated_by": updated_by,
+        }).scalar_one()
+
+
+# -----------------------------
 # TARIFF (outage-hour exceedance cost) HELPERS
 # -----------------------------
 

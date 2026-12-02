@@ -111,14 +111,17 @@ def top_feeders(df: pd.DataFrame, n: int = 20) -> pd.DataFrame:
     return g.sort_values("total_hrs", ascending=False).head(n)
 
 
-def _band_for(station_norm, feeder_norm, disco_norm, sla_map) -> tuple[str, bool]:
-    """(band, is_assumed). Missing from the SLA table, or present with a
-    blank band, both fall back to Band A (assumed) -- sla_map only holds
-    entries that DO have a real band, so a miss covers both cases."""
+def _band_for(station_norm, feeder_norm, disco_norm, sla_map) -> tuple[str, bool, float | None]:
+    """(band, is_assumed, feeder_tariff). Missing from the SLA table, or
+    present with a blank band, both fall back to Band A (assumed) --
+    sla_map only holds entries that DO have a real band, so a miss covers
+    both cases. feeder_tariff is this feeder's own rate (MYTO import or
+    manual upload) when it has one, else None -- the caller falls back to
+    the disco+band tariff_rates table in that case."""
     hit = sla_map.get((station_norm, feeder_norm))
     if hit:
-        return hit[0], False
-    return DEFAULT_BAND, True
+        return hit[0], False, hit[3] if len(hit) > 3 else None
+    return DEFAULT_BAND, True, None
 
 
 def sla_compliance(df_tcn: pd.DataFrame, sla_map: dict, days: int) -> pd.DataFrame:
@@ -126,19 +129,21 @@ def sla_compliance(df_tcn: pd.DataFrame, sla_map: dict, days: int) -> pd.DataFra
     its allocation -- TCN's allocation is 30% of the band's daily allowed
     outage hours x days in the period (spec's TCN_SHARE rule)."""
     if df_tcn.empty:
-        return pd.DataFrame(columns=["station", "feeder", "disco", "band", "band_assumed",
+        return pd.DataFrame(columns=["station", "feeder", "disco", "band", "band_assumed", "feeder_tariff",
                                       "tcn_hrs", "allocation_hrs", "available_hrs"])
     g = df_tcn.groupby(["station", "feeder_33kv", "station_norm", "feeder_norm", "disco_norm"]).agg(
         tcn_hrs=("duration_hr", "sum"),
     ).reset_index().rename(columns={"feeder_33kv": "feeder", "disco_norm": "disco"})
 
-    bands, assumed = [], []
+    bands, assumed, feeder_tariffs = [], [], []
     for r in g.itertuples():
-        b, a = _band_for(r.station_norm, r.feeder_norm, r.disco, sla_map)
+        b, a, t = _band_for(r.station_norm, r.feeder_norm, r.disco, sla_map)
         bands.append(b)
         assumed.append(a)
+        feeder_tariffs.append(t)
     g["band"] = bands
     g["band_assumed"] = assumed
+    g["feeder_tariff"] = feeder_tariffs
     g["allocation_hrs"] = (g["band"].map(BAND_HOURS) * days * TCN_SHARE).round(2)
     g["tcn_hrs"] = g["tcn_hrs"].round(2)
     g["available_hrs"] = (g["allocation_hrs"] - g["tcn_hrs"]).round(2)
@@ -182,7 +187,8 @@ def exceedance(df_tcn: pd.DataFrame, sla_map: dict, tariff_map: dict, default_ra
     over["excess_load_loss_mwh"] = over.apply(
         lambda r: round(_excess_mwh(r["station"], r["feeder"], r["allocation_hrs"]), 2), axis=1)
     over["tariff_rate_ngn_per_kwh"] = over.apply(
-        lambda r: get_rate(r["disco"], r["band"], tariff_map, default_rate), axis=1)
+        lambda r: r["feeder_tariff"] if pd.notna(r.get("feeder_tariff"))
+        else get_rate(r["disco"], r["band"], tariff_map, default_rate), axis=1)
     over["estimated_cost_ngn"] = (over["excess_load_loss_mwh"] * 1000 * over["tariff_rate_ngn_per_kwh"]).round(2)
     return over.sort_values("estimated_cost_ngn", ascending=False)
 

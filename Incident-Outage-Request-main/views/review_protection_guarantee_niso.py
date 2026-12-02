@@ -13,7 +13,7 @@ from auth import current_region, is_admin, require_niso_operator
 from activity_log import log_activity
 from branding import one_indexed, page_header
 from email_utils import notify_pg_approved, notify_pg_sent_back_to_tcn
-from protection_guarantee import PERMIT_TYPES, format_minutes_as_hours
+from protection_guarantee import PERMIT_TYPES, format_minutes_as_hours, resolve_notify_target
 
 page_header("Final Approval (NISO)", "OF.1 · Stage 3 — final approval or send back to TCN")
 require_niso_operator()
@@ -101,9 +101,8 @@ with col_approve:
             )
             log_activity("protection_guarantee_niso_approve", f"{req['file_number']} given final approval")
             technical_user = db.get_user(req["technical_username"])
-            notify_pg_approved(
-                technical_user.get("email") if technical_user else None,
-                req["file_number"], req.get("station_name"))
+            to, cc = resolve_notify_target(req, technical_user.get("email") if technical_user else None)
+            notify_pg_approved(to, req["file_number"], req.get("station_name"), cc=cc)
             st.success(f"{req['file_number']} approved.")
             del st.session_state["niso_queue_table"]
             st.rerun()
@@ -121,9 +120,8 @@ with col_reject:
                 log_activity("protection_guarantee_niso_reject",
                              f"{req['file_number']} sent back to TCN: {rejection_note}")
                 technical_user = db.get_user(req["technical_username"])
-                notify_pg_sent_back_to_tcn(
-                    technical_user.get("email") if technical_user else None,
-                    req["file_number"], req.get("station_name"), rejection_note)
+                to, cc = resolve_notify_target(req, technical_user.get("email") if technical_user else None)
+                notify_pg_sent_back_to_tcn(to, req["file_number"], req.get("station_name"), rejection_note, cc=cc)
                 st.success("Sent back to the TCN operator's queue.")
                 del st.session_state["niso_queue_table"]
                 st.rerun()

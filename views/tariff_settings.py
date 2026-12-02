@@ -14,11 +14,14 @@ from utils.auth import require_super_admin
 
 require_super_admin()
 
+import io
+
 import pandas as pd
 from utils.db import (
     read_tariff_settings,
     read_tariff_rates,
     list_known_discos,
+    list_sla_feeders_full,
     update_tariff_settings,
     upsert_tariff_rate,
 )
@@ -32,6 +35,28 @@ st.caption(
 )
 
 BANDS = ["A", "B", "C", "D", "E"]
+
+# ══════════════════════════════════════════════════════════════════════════
+# Download every feeder's own band + tariff
+# ══════════════════════════════════════════════════════════════════════════
+st.subheader("Download All Feeders")
+st.caption(
+    "Every feeder in the SLA compliance table, with its own Region, DisCo, Station, Band and Tariff -- "
+    "edit Band/Tariff by hand in Excel and re-upload the same file through 'Upload Band/Tariff Update' "
+    "to apply your changes directly."
+)
+_feeders_export = list_sla_feeders_full()[["region", "disco", "station", "feeder_name", "feeder_band", "feeder_tariff_ngn_per_kwh"]].rename(
+    columns={"region": "Region", "disco": "DisCo", "station": "Station", "feeder_name": "Feeder Name",
+             "feeder_band": "Band", "feeder_tariff_ngn_per_kwh": "Tariff"}
+)
+_buf = io.BytesIO()
+_feeders_export.to_excel(_buf, index=False, engine="openpyxl")
+st.download_button(
+    "Download All Feeders (.xlsx)", data=_buf.getvalue(), file_name="sla_feeders_band_tariff.xlsx",
+    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+)
+
+st.divider()
 
 # ══════════════════════════════════════════════════════════════════════════
 # Default tariff rate

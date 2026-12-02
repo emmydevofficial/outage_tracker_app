@@ -52,7 +52,11 @@ if role == "tcn_technical":
     # from the TCN/NISO side of this workflow.
     nav["Protection Guarantee"] = [_FILL_PG]
 elif role in ("tcn_operator", "tcn_operator_super"):
-    nav["Protection Guarantee"] = [_CREATE_PG_LINK, _TCN_QUEUE, _ALL_PG]
+    # _FILL_PG is appended (not first) so Create PG Link stays their default
+    # landing page -- they only land on _FILL_PG via the "Fill it myself
+    # now" button's st.switch_page(), which needs it registered in their
+    # nav to be reachable at all, same reason tcn_technical has it above.
+    nav["Protection Guarantee"] = [_CREATE_PG_LINK, _TCN_QUEUE, _ALL_PG, _FILL_PG]
 elif role == "niso_operator":
     nav["Protection Guarantee"] = [_NISO_QUEUE, _ALL_PG]
 elif is_admin():

@@ -62,6 +62,8 @@ _admin = [
     st.Page("views/activity_log.py", title="Activity Log", icon=":material/history:"),
     st.Page("views/tariff_settings.py", title="Tariff Settings", icon=":material/payments:"),
     st.Page("views/feeder_registry.py", title="Feeder Registry", icon=":material/dns:"),
+    st.Page("views/myto_upload.py", title="Upload MYTO", icon=":material/upload_file:"),
+    st.Page("views/feeder_band_tariff_upload.py", title="Upload Band/Tariff Update", icon=":material/upload_file:"),
 ]
 _info = [
     st.Page("views/about.py", title="About", icon=":material/info:"),

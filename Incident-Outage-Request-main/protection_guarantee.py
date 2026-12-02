@@ -51,3 +51,35 @@ def format_minutes_as_hours(minutes: int) -> str:
     if rem == 0:
         return f"{hours}h"
     return f"{hours}h {rem}m"
+
+
+def is_valid_email(email: str) -> bool:
+    """Deliberately loose -- just enough to catch an obviously-mistyped
+    address before it's saved, not full RFC validation."""
+    email = (email or "").strip()
+    return bool(email) and "@" in email and "." in email.split("@")[-1] and " " not in email
+
+
+def split_cc_emails(cc_str: str | None) -> list[str]:
+    """requester_email_cc is stored as a comma-separated string -- this is
+    the one place that parses it back into a list."""
+    if not cc_str:
+        return []
+    return [e.strip() for e in cc_str.split(",") if e.strip()]
+
+
+def join_cc_emails(emails: list[str]) -> str | None:
+    cleaned = [e.strip() for e in emails if e and e.strip()]
+    return ",".join(cleaned) if cleaned else None
+
+
+def resolve_notify_target(req: dict, fallback_email: str | None) -> tuple[str | None, list[str] | None]:
+    """(to, cc) for a notification about this request. requester_email is
+    the first email entered (either by the TCN operator at link-creation,
+    or by whoever filled Stage 1) -- it's always preferred. Requests
+    created before this field existed have it NULL, so fallback_email
+    (typically the technical_username account's own email) keeps their
+    notifications working."""
+    to = (req.get("requester_email") or "").strip() or fallback_email
+    cc = split_cc_emails(req.get("requester_email_cc")) or None
+    return to, cc
