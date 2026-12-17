@@ -176,7 +176,7 @@ with tab_generate:
 
     if st.button("Generate drafts", type="primary"):
         with st.spinner("Reading outages and building the reports..."):
-            sla_map = D.sla_lookup(D.read_sla())
+            sla_map = D.historical_sla_map(D.read_sla(), period.end)
             tariff_map = D.tariff_lookup(D.read_tariff_rates())
             default_rate = D.read_default_tariff()
             df = D.read_outages(period.start, period.end)

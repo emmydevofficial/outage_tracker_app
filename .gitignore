@@ -157,3 +157,8 @@ Pipfile.lock
 # Private Claude prompts and working notes (never publish)
 # ==============================
 Claude outputs/
+
+# ==============================
+# MYTO source PDFs / sample data (real regulatory documents, never publish)
+# ==============================
+Sample_Data/

@@ -10,6 +10,7 @@ This is the round-trip partner of Tariff Settings' "Download All Feeders"
 button, and of Upload MYTO's "Flagged for Review" sheet -- download,
 hand-correct Band/Tariff in Excel, re-upload here.
 """
+import datetime as dt
 import sys
 from pathlib import Path
 
@@ -21,7 +22,7 @@ import sla_feeder_upload as S
 from utils.activity_log import log_activity
 from utils.auth import require_super_admin
 from utils.branding import one_indexed, page_header
-from utils.db import list_sla_feeders_full, update_sla_feeder_band_tariff
+from utils.db import list_sla_feeders_full, record_tariff_history_batch, update_sla_feeder_band_tariff
 
 page_header("Upload Band/Tariff Update", "33kV Feeder Network · Direct SLA Correction")
 require_super_admin()
@@ -80,13 +81,23 @@ if frames["updated"].empty:
     st.stop()
 
 st.warning(f"Applying will update **{len(frames['updated'])}** existing feeder(s).")
+effective_from = st.date_input(
+    "Effective from",
+    value=dt.date.today(),
+    help="The date these corrected rates actually take effect -- usually today.",
+)
 if st.button("Apply These Updates", type="primary"):
     user = st.session_state.get("username")
+    history_entries = []
     for row in frames["updated"].itertuples():
         min_hrs, max_hrs = M.band_hours(row.new_band)
         update_sla_feeder_band_tariff(int(row.sla_id), row.new_band, float(row.new_tariff),
                                        min_hrs, max_hrs, "manual_upload", user)
+        history_entries.append({"sla_id": int(row.sla_id), "region": row.region, "disco": row.disco,
+                                 "station": row.station, "feeder_name": row.feeder_name,
+                                 "band": row.new_band, "tariff": float(row.new_tariff)})
+    record_tariff_history_batch(history_entries, effective_from, "manual_upload", user)
     list_sla_feeders_full.clear()
-    log_activity("sla_feeder_bulk_update", f"Applied manual band/tariff update: {len(frames['updated'])} feeder(s)")
+    log_activity("sla_feeder_bulk_update", f"Applied manual band/tariff update: {len(frames['updated'])} feeder(s), effective {effective_from}")
     st.success(f"Updated {len(frames['updated'])} feeder(s).")
     st.balloons()

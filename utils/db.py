@@ -849,6 +849,80 @@ def insert_sla_feeder(region: str | None, disco: str, station: str | None, feede
         }).scalar_one()
 
 
+def record_tariff_history_batch(entries: list[dict], effective_from, source: str, created_by: str | None) -> str:
+    """entries: one dict per changed/new feeder from a MYTO/band-tariff
+    apply action -- {sla_id, region, disco, station, feeder_name, band,
+    tariff}. Closes out each feeder's previous open-ended history row
+    (effective_to = this batch's effective_from) and inserts a new open
+    row for it, all grouped under one batch_id. Returns the batch_id.
+    Unchanged feeders are deliberately not passed in -- their existing
+    open row already covers the new period since the value didn't move."""
+    if not entries:
+        return ""
+    import uuid
+    batch_id = uuid.uuid4().hex
+    engine = get_engine()
+    close_prior = text("""
+        UPDATE tariff_history SET effective_to = :effective_from
+        WHERE sla_id = :sla_id AND effective_to IS NULL
+    """)
+    insert_row = text("""
+        INSERT INTO tariff_history
+            (batch_id, sla_id, region, disco, station, feeder_name, band,
+             tariff_ngn_per_kwh, effective_from, source, created_by)
+        VALUES (:batch_id, :sla_id, :region, :disco, :station, :feeder_name, :band,
+                :tariff, :effective_from, :source, :created_by)
+    """)
+    with engine.begin() as conn:
+        for e in entries:
+            conn.execute(close_prior, {"sla_id": e["sla_id"], "effective_from": effective_from})
+            conn.execute(insert_row, {
+                "batch_id": batch_id, "sla_id": e["sla_id"], "region": e.get("region"),
+                "disco": e.get("disco"), "station": e.get("station"), "feeder_name": e.get("feeder_name"),
+                "band": e["band"], "tariff": e["tariff"], "effective_from": effective_from,
+                "source": source, "created_by": created_by,
+            })
+    return batch_id
+
+
+def get_tariff_as_of(sla_id: int, as_of_date) -> tuple[str, float] | None:
+    """The (band, tariff) that was effective for this feeder on a given
+    date, per tariff_history -- or None if there's no history row
+    covering that date (e.g. the feeder predates this table; callers
+    should fall back to tcn_sla_compliance's current value in that case)."""
+    engine = get_engine()
+    query = text("""
+        SELECT band, tariff_ngn_per_kwh FROM tariff_history
+        WHERE sla_id = :sla_id AND effective_from <= :as_of
+          AND (effective_to IS NULL OR effective_to > :as_of)
+        ORDER BY effective_from DESC LIMIT 1
+    """)
+    with engine.connect() as conn:
+        row = conn.execute(query, {"sla_id": sla_id, "as_of": as_of_date}).fetchone()
+    return (row[0], float(row[1])) if row else None
+
+
+def get_tariff_as_of_bulk(sla_ids: list[int], as_of_date) -> dict[int, tuple[str, float]]:
+    """Same lookup as get_tariff_as_of(), for many feeders in one query --
+    sla_id -> (band, tariff) for every id that has a tariff_history row
+    covering as_of_date; an id with no covering row is simply absent, same
+    "fall back to tcn_sla_compliance's current value" meaning as a None
+    return from the single-id version."""
+    if not sla_ids:
+        return {}
+    engine = get_engine()
+    query = text("""
+        SELECT DISTINCT ON (sla_id) sla_id, band, tariff_ngn_per_kwh
+        FROM tariff_history
+        WHERE sla_id = ANY(:sla_ids) AND effective_from <= :as_of
+          AND (effective_to IS NULL OR effective_to > :as_of)
+        ORDER BY sla_id, effective_from DESC
+    """)
+    with engine.connect() as conn:
+        rows = conn.execute(query, {"sla_ids": list(sla_ids), "as_of": as_of_date}).fetchall()
+    return {int(r[0]): (r[1], float(r[2])) for r in rows}
+
+
 # -----------------------------
 # TARIFF (outage-hour exceedance cost) HELPERS
 # -----------------------------

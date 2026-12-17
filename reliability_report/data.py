@@ -12,7 +12,7 @@ import re
 import pandas as pd
 from sqlalchemy import text
 
-from utils.db import get_engine, read_tariff_settings
+from utils.db import get_engine, get_tariff_as_of_bulk, read_tariff_settings
 
 TCN_SHARE = 0.30
 BAND_HOURS = {"A": 4.0, "B": 8.0, "C": 12.0, "D": 16.0}
@@ -139,7 +139,7 @@ def read_outages(period_start: dt.date, period_end: dt.date) -> pd.DataFrame:
 def read_sla() -> pd.DataFrame:
     engine = get_engine()
     df = pd.read_sql_query(text(
-        "SELECT region, disco, station, feeder_name, feeder_band, minimum_supply_hours, maximum_outage_hours, "
+        "SELECT id, region, disco, station, feeder_name, feeder_band, minimum_supply_hours, maximum_outage_hours, "
         "feeder_tariff_ngn_per_kwh "
         "FROM tcn_sla_compliance"), engine)
     df["disco_norm"] = df["disco"].map(normalize_disco)
@@ -176,6 +176,27 @@ def sla_lookup(sla_df: pd.DataFrame) -> dict[tuple[str, str], tuple[str, str, st
             tariff = getattr(r, "feeder_tariff_ngn_per_kwh", None)
             tariff = float(tariff) if tariff is not None and not pd.isna(tariff) else None
             out[(r.station_norm, r.feeder_norm)] = (r.band, r.region, r.disco_norm, tariff)
+    return out
+
+
+def historical_sla_map(sla_df: pd.DataFrame, as_of_date: dt.date) -> dict[tuple[str, str], tuple[str, str, str | None, float | None]]:
+    """Same shape/meaning as sla_lookup()'s output, but each feeder's
+    band/tariff is the one tariff_history says was in effect on
+    as_of_date, when a covering record exists -- so a report for a past
+    period prices it with the rate that actually applied then, not
+    today's rate. A feeder with no covering history row (predates this
+    feature, or as_of_date is simply today with no changes yet) keeps
+    sla_lookup()'s current-state band/tariff unchanged."""
+    out = sla_lookup(sla_df)
+    id_by_key = {(r.station_norm, r.feeder_norm): r.id for r in sla_df.itertuples() if (r.station_norm, r.feeder_norm) in out}
+    hist = get_tariff_as_of_bulk(list(id_by_key.values()), as_of_date)
+    if not hist:
+        return out
+    for key, sla_id in id_by_key.items():
+        h = hist.get(int(sla_id))
+        if h:
+            _, region, disco_norm, _ = out[key]
+            out[key] = (h[0], region, disco_norm, h[1])
     return out
 
 
